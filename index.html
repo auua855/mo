@@ -1,0 +1,667 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Micro Ecosystem: Growth</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Helvetica Neue', Arial, sans-serif; background: #111; color: white; user-select: none; -webkit-user-select: none; }
+        #canvas-container { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #f0f0f0; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+        #draw-canvas { border: 2px solid #ccc; cursor: crosshair; touch-action: none; background: #fff; box-shadow: 0 10px 20px rgba(0,0,0,0.1); border-radius: 16px; }
+        .ui-panel { position: absolute; z-index: 5; pointer-events: none; }
+        .interactive { pointer-events: auto; cursor: pointer; }
+        
+        #start-ui { text-align: center; color: #444; }
+        h1 { margin-bottom: 10px; font-size: 1.2rem; }
+        p { font-size: 0.8rem; color: #666; margin-bottom: 20px; }
+        button { background: #444; color: white; border: none; padding: 10px 24px; font-size: 0.9rem; border-radius: 20px; transition: all 0.2s; box-shadow: 0 2px 5px rgba(0,0,0,0.1); outline: none; }
+        button:active { transform: scale(0.95); }
+        #clear-btn { background: #999; margin-right: 10px; }
+        
+        #game-ui { display: none; width: 100%; height: 100%; }
+        
+        #stats-panel {
+            position: absolute; bottom: 20px; left: 20px;
+            background: rgba(20, 20, 20, 0.85);
+            padding: 15px; border-radius: 12px;
+            width: 200px; backdrop-filter: blur(8px);
+            border: 1px solid rgba(255,255,255,0.1);
+            transform: scale(0.9); opacity: 0; transition: opacity 0.3s, transform 0.3s;
+            pointer-events: none; color: #eee;
+        }
+        #stats-panel.visible { opacity: 1; transform: scale(1); pointer-events: auto; }
+        .stat-row { display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 0.85rem; }
+        .stat-label { color: #aaa; }
+        .bar-bg { width: 100%; height: 4px; background: #444; border-radius: 2px; margin-top: 2px; overflow: hidden; }
+        .bar-fill { height: 100%; background: #fff; transition: width 0.3s; }
+        
+        #camera-reset-btn { 
+            position: absolute; bottom: 20px; right: 20px; 
+            width: 50px; height: 50px; border-radius: 50%; 
+            background: rgba(255,255,255,0.9); color: #333; 
+            box-shadow: 0 4px 10px rgba(0,0,0,0.3);
+            font-size: 24px; display: flex; align-items: center; justify-content: center;
+            border: none;
+        }
+
+        #notification {
+            position: absolute; top: 40px; left: 50%; transform: translateX(-50%);
+            background: rgba(255,255,255,0.9); color: #333; padding: 8px 20px; border-radius: 20px;
+            font-size: 0.9rem; font-weight: bold; opacity: 0; transition: opacity 0.5s; pointer-events: none;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+    </style>
+</head>
+<body>
+
+    <div id="canvas-container">
+        <div id="start-ui">
+            <h1>どんな生き物にする？</h1>
+            <p>黒い線で描いてみて。<br>丸っぽく3Dになるよ。</p>
+            <canvas id="draw-canvas" width="300" height="300"></canvas>
+            <div style="margin-top: 20px;">
+                <button id="clear-btn" class="interactive">描き直す</button>
+                <button id="start-btn" class="interactive">命を吹き込む</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="game-ui" class="ui-panel">
+        <div id="stats-panel" class="interactive">
+            <div class="stat-row"><span class="stat-label">TYPE</span><span class="stat-val" id="st-type">---</span></div>
+            <div class="stat-row"><span class="stat-label">性格</span><span class="stat-val" id="st-pers">---</span></div>
+            <div class="stat-row"><span class="stat-label">HP</span><span class="stat-val" id="st-hp">100</span></div>
+            <div class="bar-bg"><div class="bar-fill" id="bar-hp" style="width: 100%; background: #ff6b6b;"></div></div>
+            <div style="height: 10px;"></div>
+            <div class="stat-row"><span class="stat-label">攻撃</span><span class="stat-val" id="st-atk">0</span></div>
+            <div class="stat-row"><span class="stat-label">防御</span><span class="stat-val" id="st-def">0</span></div>
+            <div class="stat-row"><span class="stat-label">繁殖</span><span class="stat-val" id="st-rep">0</span></div>
+        </div>
+
+        <button id="camera-reset-btn" class="interactive">◉</button>
+        <div id="notification">メッセージ</div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+
+    <script>
+        // --- 設定 ---
+        const WORLD_SIZE = 300;
+        const CREATURE_COUNT = 12; // 他の生物の数
+        const GRASS_COUNT = 800;
+        
+        const TYPES = { TENTACLE: 0, SLIME: 1, HUMANOID: 2, ANIMAL: 3 };
+        const TYPE_NAMES = ["触手型", "スライム型", "人型", "動物型"];
+        const PERSONALITY = { PASSIVE: 0, ACTIVE: 1, AGGRESSIVE: 2 };
+        const PERSONALITY_NAMES = ["消極的", "積極的", "攻撃的"];
+
+        // --- 変数 ---
+        let scene, camera, renderer, controls;
+        let creatures = [];
+        let foods = [];
+        let grassMesh;
+        let playerCreature = null;
+        let targetCreature = null; // カメラが追う対象
+        let isGameRunning = false;
+        
+        let raycaster = new THREE.Raycaster();
+        let mouse = new THREE.Vector2();
+        let clock = new THREE.Clock();
+
+        // --- キャンバス描画 ---
+        const canvas = document.getElementById('draw-canvas');
+        const ctx = canvas.getContext('2d');
+        let isDrawing = false;
+        
+        // 初期化
+        ctx.fillStyle = "#fff"; 
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.lineCap = "round"; 
+        ctx.lineJoin = "round"; 
+        ctx.lineWidth = 20; // 太めの線で丸くしやすく
+        ctx.strokeStyle = "#000";
+        
+        function getPos(e) { 
+            const r = canvas.getBoundingClientRect(); 
+            return { 
+                x: (e.touches?e.touches[0].clientX:e.clientX)-r.left, 
+                y: (e.touches?e.touches[0].clientY:e.clientY)-r.top 
+            }; 
+        }
+        
+        function startDraw(e) { isDrawing = true; ctx.beginPath(); ctx.moveTo(getPos(e).x, getPos(e).y); e.preventDefault(); }
+        function draw(e) { if (!isDrawing) return; ctx.lineTo(getPos(e).x, getPos(e).y); ctx.stroke(); e.preventDefault(); }
+        function endDraw() { isDrawing = false; }
+        
+        canvas.addEventListener('mousedown', startDraw); canvas.addEventListener('mousemove', draw); canvas.addEventListener('mouseup', endDraw);
+        canvas.addEventListener('touchstart', startDraw); canvas.addEventListener('touchmove', draw); canvas.addEventListener('touchend', endDraw);
+
+        document.getElementById('clear-btn').addEventListener('click', () => {
+            ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+        });
+        
+        document.getElementById('start-btn').addEventListener('click', () => {
+            const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            initGame(imageData);
+        });
+
+        // --- 3D生成ロジック ---
+        function generateCreatureMesh(imageData, colorOverride) {
+            const size = 32; // 解像度（低い方が丸っこくなる）
+            const step = Math.floor(canvas.width / size);
+            const voxels = [];
+            const data = imageData.data;
+            
+            // ピクセル解析
+            for(let y=0; y<size; y++){
+                for(let x=0; x<size; x++){
+                    const px = x * step + step/2;
+                    const py = y * step + step/2;
+                    const idx = (Math.floor(py)*canvas.width + Math.floor(px))*4;
+                    if(data[idx] < 128) { // 黒い部分
+                        voxels.push({x: x - size/2, y: -(y - size/2)}); // 中心合わせ
+                    }
+                }
+            }
+            
+            if(voxels.length === 0) voxels.push({x:0, y:0}); // 空なら1個置く
+
+            // 形の判定
+            let minX=100, maxX=-100, minY=100, maxY=-100;
+            voxels.forEach(v => {
+                if(v.x<minX) minX=v.x; if(v.x>maxX) maxX=v.x;
+                if(v.y<minY) minY=v.y; if(v.y>maxY) maxY=v.y;
+            });
+            const w = maxX - minX;
+            const h = maxY - minY;
+            const ratio = w / (h || 1);
+            
+            let type = TYPES.SLIME;
+            if(ratio < 0.6) type = TYPES.HUMANOID;
+            else if(ratio > 1.5) type = TYPES.ANIMAL;
+            else if(voxels.length < 20) type = TYPES.TENTACLE;
+
+            // メッシュ生成 (Sphereを使って丸くする)
+            const material = new THREE.MeshStandardMaterial({ 
+                color: colorOverride || new THREE.Color().setHSL(Math.random(), 0.7, 0.6),
+                roughness: 0.3,
+                metalness: 0.1
+            });
+            
+            // InstancedMeshでパフォーマンス最適化しつつ丸い集合体を作る
+            const sphereGeo = new THREE.SphereGeometry(0.4, 8, 8); // 低ポリゴンの球
+            const mesh = new THREE.InstancedMesh(sphereGeo, material, voxels.length);
+            const dummy = new THREE.Object3D();
+            
+            voxels.forEach((v, i) => {
+                dummy.position.set(v.x * 0.6, v.y * 0.6, 0); // 少し重ねて密度を出す
+                // 多少のジッターを入れて有機的に
+                dummy.position.x += (Math.random()-0.5)*0.2;
+                dummy.position.y += (Math.random()-0.5)*0.2;
+                dummy.position.z += (Math.random()-0.5)*0.5;
+                
+                // サイズのバラつき
+                const s = 0.8 + Math.random()*0.4;
+                dummy.scale.set(s, s, s);
+                
+                dummy.updateMatrix();
+                mesh.setMatrixAt(i, dummy.matrix);
+            });
+            
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+            
+            const group = new THREE.Group();
+            group.add(mesh);
+            // 地面を這うので高さ調整は低めに
+            group.position.y = 1.0; 
+            
+            // スケーリング（全体を小さく）
+            group.scale.set(0.8, 0.8, 0.8);
+
+            return { mesh: group, type: type, color: material.color };
+        }
+
+        // --- クラス定義 ---
+        class Creature {
+            constructor(isPlayer, meshInfo, x, z) {
+                this.isPlayer = isPlayer;
+                this.mesh = meshInfo.mesh;
+                this.type = meshInfo.type;
+                this.color = meshInfo.color;
+                
+                // ステータス (ランダム)
+                this.maxHp = 100;
+                this.hp = this.maxHp;
+                
+                this.atk = Math.floor(Math.random() * 80) + 20;
+                this.def = Math.floor(Math.random() * 80) + 10;
+                this.rep = Math.floor(Math.random() * 80) + 20; // 繁殖力
+                
+                // 性格
+                this.personality = Math.floor(Math.random() * 3);
+                
+                // 初期位置
+                this.mesh.position.set(x, 0, z);
+                scene.add(this.mesh);
+                
+                // AI変数
+                this.target = null;
+                this.state = 'WANDER';
+                this.speed = 0.05 + Math.random() * 0.05;
+                this.animTime = Math.random() * 100;
+                this.mateCooldown = 0;
+            }
+
+            update(delta) {
+                this.animTime += delta;
+                if(this.mateCooldown > 0) this.mateCooldown -= delta;
+
+                // --- AI行動 ---
+                this.decideAction();
+                this.move(delta);
+                this.animateDisplay(this.animTime);
+            }
+            
+            decideAction() {
+                if(this.state === 'MATE' && (!this.target || this.target.hp <= 0)) this.state = 'WANDER';
+                if(this.state === 'EAT' && (!this.target || !this.target.active)) this.state = 'WANDER';
+                
+                // 近くのものを探す
+                let nearestFood = null, distFood = 40;
+                let nearestMate = null, distMate = 40;
+                let nearestEnemy = null, distEnemy = 40;
+                
+                const myPos = this.mesh.position;
+
+                // 餌探し
+                foods.forEach(f => {
+                    if(!f.active) return;
+                    const d = myPos.distanceTo(f.mesh.position);
+                    if(d < distFood) { distFood = d; nearestFood = f; }
+                });
+
+                // 他生物探し
+                creatures.forEach(c => {
+                    if(c === this || c.hp <= 0) return;
+                    const d = myPos.distanceTo(c.mesh.position);
+                    
+                    // カップル判定
+                    let compatible = false;
+                    const p1 = this.personality, p2 = c.personality;
+                    if((p1===1 && p2===0) || (p1===0 && p2===1)) compatible = true;
+                    if((p1===2 && p2===1) || (p1===1 && p2===2)) compatible = true;
+                    if((p1===2 && p2===0) || (p1===0 && p2===2)) if(Math.random()<0.05) compatible = true;
+
+                    if(compatible && this.rep > 40 && c.rep > 40 && this.mateCooldown<=0 && d < distMate) {
+                        distMate = d; nearestMate = c;
+                    }
+                    
+                    // 攻撃判定
+                    if(this.personality === PERSONALITY.AGGRESSIVE && d < distEnemy) {
+                         distEnemy = d; nearestEnemy = c;
+                    }
+                });
+
+                // 優先順位
+                this.target = null;
+                if(nearestEnemy && this.personality === PERSONALITY.AGGRESSIVE) {
+                    this.state = 'FIGHT'; this.target = nearestEnemy;
+                } else if(nearestMate) {
+                    this.state = 'MATE'; this.target = nearestMate;
+                } else if(nearestFood && (this.hp < this.maxHp * 0.9 || this.personality !== PERSONALITY.AGGRESSIVE)) {
+                    this.state = 'EAT'; this.target = nearestFood;
+                } else {
+                    this.state = 'WANDER';
+                }
+            }
+
+            move(delta) {
+                let dest = new THREE.Vector3();
+                if(this.target) {
+                    dest.copy(this.target.mesh ? this.target.mesh.position : this.target.position);
+                    const d = this.mesh.position.distanceTo(dest);
+                    if(d < 2) { this.interact(); return; }
+                } else {
+                    // ランダム移動
+                    const t = Date.now() * 0.0002 + this.mesh.id;
+                    dest.set(this.mesh.position.x + Math.sin(t)*10, 0, this.mesh.position.z + Math.cos(t*0.7)*10);
+                    // エリア制限
+                    if(dest.length() > WORLD_SIZE/2) dest.set(0,0,0);
+                }
+
+                // 移動処理
+                const dir = new THREE.Vector3().subVectors(dest, this.mesh.position).normalize();
+                let spd = this.speed;
+                if(this.personality === PERSONALITY.AGGRESSIVE) spd *= 1.3;
+                if(this.personality === PERSONALITY.PASSIVE) spd *= 0.7;
+                
+                this.mesh.position.add(dir.multiplyScalar(spd));
+                this.mesh.lookAt(dest.x, this.mesh.position.y, dest.z);
+            }
+
+            growRandomStat(amount) {
+                const r = Math.random();
+                let msg = "";
+                if(r < 0.25) {
+                    this.maxHp += amount;
+                    this.hp += amount; // 最大値が増えた分回復もさせる
+                    msg = "HP最大値UP";
+                } else if (r < 0.5) {
+                    this.atk += amount;
+                    msg = "攻撃力UP";
+                } else if (r < 0.75) {
+                    this.def += amount;
+                    msg = "防御力UP";
+                } else {
+                    this.rep += amount;
+                    msg = "繁殖力UP";
+                }
+                // HPは食べるたびに少し回復
+                this.hp = Math.min(this.hp + 20, this.maxHp);
+                
+                // プレイヤーが見ている生物なら通知
+                if (this === targetCreature) {
+                    showNotif(msg + " (+5)");
+                }
+            }
+
+            interact() {
+                if(this.state === 'EAT' && this.target) {
+                    const foodToRespawn = this.target;
+                    foodToRespawn.active = false;
+                    foodToRespawn.mesh.visible = false;
+                    
+                    this.growRandomStat(5); // 成長処理
+                    
+                    setTimeout(() => { 
+                        if (foodToRespawn && typeof foodToRespawn.respawn === 'function') {
+                            foodToRespawn.respawn(); 
+                        }
+                    }, 5000);
+                    this.target = null;
+                    
+                } else if(this.state === 'MATE' && this.target) {
+                    spawnBaby(this, this.target);
+                    this.mateCooldown = 20; this.target.mateCooldown = 20;
+                    if(this.isPlayer || targetCreature === this) showNotif("カップル成立！");
+                    this.state = 'WANDER';
+                    
+                } else if(this.state === 'FIGHT' && this.target) {
+                    const dmg = Math.max(1, this.atk - this.target.def);
+                    this.target.hp -= dmg;
+                    if(this.target.hp <= 0) {
+                        scene.remove(this.target.mesh);
+                        
+                        this.growRandomStat(5); // 敵を食べても成長
+                        if(this === targetCreature) showNotif("敵を食べた！");
+
+                        if(this.target === targetCreature) { targetCreature = null; hideStats(); }
+                    }
+                }
+            }
+            
+            animateDisplay(t) {
+                const crawl = Math.sin(t * 5) * 0.1;
+                this.mesh.position.y = 0.5 + Math.abs(crawl);
+                
+                if(this.type === TYPES.TENTACLE) {
+                    this.mesh.rotation.z = Math.sin(t*2)*0.2;
+                } else if (this.type === TYPES.SLIME) {
+                    const s = 1 + Math.sin(t*8)*0.1;
+                    this.mesh.scale.set(0.8/s, 0.8*s, 0.8/s);
+                } else if (this.type === TYPES.ANIMAL) {
+                    this.mesh.rotation.x = Math.sin(t*10)*0.1;
+                }
+            }
+        }
+
+        class Food {
+            constructor() {
+                this.active = true;
+                const geo = new THREE.DodecahedronGeometry(0.3);
+                const mat = new THREE.MeshLambertMaterial({color: 0x88ff88});
+                this.mesh = new THREE.Mesh(geo, mat);
+                this.respawn();
+                scene.add(this.mesh);
+            }
+            respawn() {
+                this.active = true;
+                this.mesh.visible = true;
+                this.mesh.position.set((Math.random()-0.5)*WORLD_SIZE*0.8, 0.5, (Math.random()-0.5)*WORLD_SIZE*0.8);
+                this.position = this.mesh.position;
+            }
+        }
+
+        // --- ゲーム管理 ---
+        function initGame(playerImage) {
+            document.getElementById('canvas-container').style.display = 'none';
+            document.getElementById('game-ui').style.display = 'block';
+            isGameRunning = true;
+
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0xaaccff);
+            scene.fog = new THREE.Fog(0xaaccff, 20, 150);
+
+            camera = new THREE.PerspectiveCamera(45, window.innerWidth/window.innerHeight, 0.1, 500);
+            camera.position.set(0, 40, 60);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            document.body.appendChild(renderer.domElement);
+
+            const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 0.6);
+            scene.add(hemi);
+            const dir = new THREE.DirectionalLight(0xffffff, 0.8);
+            dir.position.set(50, 100, 50);
+            dir.castShadow = true;
+            dir.shadow.mapSize.width = 2048;
+            dir.shadow.mapSize.height = 2048;
+            scene.add(dir);
+
+            const groundGeo = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE);
+            const groundMat = new THREE.MeshStandardMaterial({ color: 0x55aa55 });
+            const ground = new THREE.Mesh(groundGeo, groundMat);
+            ground.rotation.x = -Math.PI/2;
+            ground.receiveShadow = true;
+            scene.add(ground);
+
+            const grassGeo = new THREE.ConeGeometry(0.2, 0.8, 3);
+            const grassMat = new THREE.MeshLambertMaterial({ color: 0x339933 });
+            grassMesh = new THREE.InstancedMesh(grassGeo, grassMat, GRASS_COUNT);
+            const dummy = new THREE.Object3D();
+            for(let i=0; i<GRASS_COUNT; i++) {
+                dummy.position.set((Math.random()-0.5)*WORLD_SIZE, 0.4, (Math.random()-0.5)*WORLD_SIZE);
+                dummy.rotation.y = Math.random() * Math.PI;
+                dummy.rotation.z = (Math.random()-0.5) * 0.2;
+                dummy.scale.set(1, 0.5+Math.random(), 1);
+                dummy.updateMatrix();
+                grassMesh.setMatrixAt(i, dummy.matrix);
+            }
+            scene.add(grassMesh);
+
+            const pInfo = generateCreatureMesh(playerImage);
+            playerCreature = new Creature(true, pInfo, 0, 0);
+            creatures.push(playerCreature);
+            targetCreature = playerCreature;
+
+            for(let i=0; i<CREATURE_COUNT; i++) {
+                spawnRandomCreature();
+            }
+
+            for(let i=0; i<40; i++) foods.push(new Food());
+
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.05;
+            controls.maxPolarAngle = Math.PI / 2 - 0.1;
+            controls.minDistance = 10;
+            controls.maxDistance = 100;
+
+            window.addEventListener('resize', onResize);
+            document.addEventListener('mousedown', onInput);
+            document.addEventListener('touchstart', (e) => onInput(e.touches[0]));
+            
+            renderer.setAnimationLoop(animate);
+        }
+
+        function spawnRandomCreature(x, z, p1, p2) {
+            const dummyCtx = document.createElement('canvas').getContext('2d');
+            const info = { mesh: null, type: 0, color: new THREE.Color() };
+            
+            let color;
+            if(p1 && p2) {
+                info.type = Math.random()>0.5 ? p1.type : p2.type;
+                color = p1.color.clone().lerp(p2.color, 0.5);
+            } else {
+                info.type = Math.floor(Math.random() * 4);
+                color = new THREE.Color().setHSL(Math.random(), 0.6, 0.5);
+            }
+            
+            const mat = new THREE.MeshStandardMaterial({ color: color });
+            const geo = new THREE.SphereGeometry(0.4, 6, 6);
+            const count = 8 + Math.floor(Math.random()*8);
+            const mesh = new THREE.InstancedMesh(geo, mat, count);
+            const dummy = new THREE.Object3D();
+            for(let k=0; k<count; k++) {
+                dummy.position.set((Math.random()-0.5)*1.5, Math.random()*1.0, (Math.random()-0.5)*1.5);
+                dummy.scale.setScalar(0.8 + Math.random()*0.4);
+                dummy.updateMatrix();
+                mesh.setMatrixAt(k, dummy.matrix);
+            }
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+            const group = new THREE.Group();
+            group.add(mesh);
+            group.scale.set(0.8, 0.8, 0.8);
+            group.position.y = 1;
+            
+            info.mesh = group;
+            info.color = color;
+
+            const px = x !== undefined ? x : (Math.random()-0.5)*WORLD_SIZE*0.8;
+            const pz = z !== undefined ? z : (Math.random()-0.5)*WORLD_SIZE*0.8;
+            
+            const c = new Creature(false, info, px, pz);
+            if(p1 && p2) {
+                 if((p1.personality === PERSONALITY.ACTIVE && p2.personality === PERSONALITY.PASSIVE) || 
+                    (p2.personality === PERSONALITY.ACTIVE && p1.personality === PERSONALITY.PASSIVE)) {
+                     c.personality = PERSONALITY.ACTIVE;
+                 } else {
+                     c.personality = Math.random()>0.5 ? p1.personality : p2.personality;
+                 }
+            }
+            creatures.push(c);
+        }
+
+        function spawnBaby(p1, p2) {
+            spawnRandomCreature(p1.mesh.position.x, p1.mesh.position.z, p1, p2);
+        }
+
+        // --- UI & カメラ ---
+        document.getElementById('camera-reset-btn').addEventListener('click', () => {
+            if(playerCreature && playerCreature.hp > 0) {
+                targetCreature = playerCreature;
+                showStats(playerCreature);
+                showNotif("自分の生物に戻ったよ");
+            } else {
+                showNotif("もういないみたい...");
+            }
+        });
+
+        function onInput(e) {
+            if(!isGameRunning) return;
+            mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+            raycaster.setFromCamera(mouse, camera);
+            
+            const intersects = raycaster.intersectObjects(scene.children, true);
+            let hit = null;
+            
+            for(let i=0; i<intersects.length; i++) {
+                let obj = intersects[i].object;
+                while(obj.parent && obj.parent.type !== 'Scene') obj = obj.parent;
+                const c = creatures.find(cr => cr.mesh === obj);
+                if(c) { hit = c; break; }
+            }
+
+            if(hit) {
+                targetCreature = hit;
+                showStats(hit);
+            } else {
+                targetCreature = null;
+                hideStats();
+            }
+        }
+
+        function showStats(c) {
+            const p = document.getElementById('stats-panel');
+            p.classList.add('visible');
+            document.getElementById('st-type').innerText = TYPE_NAMES[c.type];
+            document.getElementById('st-pers').innerText = PERSONALITY_NAMES[c.personality];
+            
+            // HP表示
+            document.getElementById('st-hp').innerText = Math.floor(c.hp) + " / " + Math.floor(c.maxHp);
+            let hpPct = (c.hp / c.maxHp) * 100;
+            if(hpPct > 100) hpPct = 100; // バー自体は100%で止める
+            document.getElementById('bar-hp').style.width = hpPct + "%";
+            
+            document.getElementById('st-atk').innerText = c.atk;
+            document.getElementById('st-def').innerText = c.def;
+            document.getElementById('st-rep').innerText = c.rep;
+        }
+        
+        function hideStats() {
+            document.getElementById('stats-panel').classList.remove('visible');
+        }
+
+        function showNotif(msg) {
+            const el = document.getElementById('notification');
+            el.innerText = msg;
+            el.style.opacity = 1;
+            setTimeout(() => el.style.opacity = 0, 2000);
+        }
+
+        function onResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // --- ループ ---
+        function animate() {
+            if(!isGameRunning) return;
+            const delta = clock.getDelta();
+
+            for(let i=creatures.length-1; i>=0; i--) {
+                const c = creatures[i];
+                if(c.hp <= 0) {
+                    creatures.splice(i, 1);
+                    continue;
+                }
+                c.update(delta);
+            }
+
+            if(targetCreature && document.getElementById('stats-panel').classList.contains('visible')) {
+                // リアルタイム更新
+                document.getElementById('st-hp').innerText = Math.floor(targetCreature.hp) + " / " + Math.floor(targetCreature.maxHp);
+                let hpPct = (targetCreature.hp / targetCreature.maxHp) * 100;
+                document.getElementById('bar-hp').style.width = Math.min(hpPct, 100) + "%";
+                document.getElementById('st-atk').innerText = targetCreature.atk;
+                document.getElementById('st-def').innerText = targetCreature.def;
+                document.getElementById('st-rep').innerText = targetCreature.rep;
+            }
+
+            if(targetCreature) {
+                const tPos = targetCreature.mesh.position;
+                controls.target.lerp(tPos, 0.1);
+            }
+            
+            controls.update();
+            renderer.render(scene, camera);
+        }
+    </script>
+</body>
+</html>
